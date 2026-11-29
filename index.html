@@ -4418,13 +4418,14 @@ function FirebaseBackend(clubId, cleClub) {
     console.warn('Écriture refusée', op.c, op.id || '', e && e.code, e && e.message);
     st.refus++;
     st.journal.unshift({ t: now(), c: op.c || 'club', id: op.id || (op.t === 'lot' ? plur(Object.keys(op.map || {}).length, 'fiche') : ''), code: (e && e.code) || '', msg: propre((e && e.message) || '', 160) });
-    st.journal = st.journal.slice(0, 15); LS.set(ns + 'journal', st.journal);
+    st.journal = st.journal.slice(0, 15); LS.set(ns + 'journal', st.journal); signaler();
     if (e && e.code === 'permission-denied') toast(`Enregistrement refusé par le serveur (${op.c || 'club'}) : droit manquant. Détail dans Mon club, « État de la synchronisation ».`, 12000);
     else toast(`Enregistrement impossible (${op.c || 'club'}) : ${(e && e.message) || 'erreur réseau'}`, 12000);
   };
   function executer(op) {
-    const col = st.base.collection(op.c);
     try {
+      if (op.t === 'meta') { st.base.set(encFs(op.data), { merge: true }).catch(e => refus(e, op)); return; }
+      const col = st.base.collection(op.c);
       if (op.t === 'set') col.doc(op.id).set(encFs(op.data)).catch(e => refus(e, op));
       else if (op.t === 'upd') { const d = encFs(op.data); col.doc(op.id).set(d, { mergeFields: Object.keys(d) }).catch(e => refus(e, op)); }
       else if (op.t === 'del') col.doc(op.id).delete().catch(e => refus(e, op));
@@ -4436,7 +4437,7 @@ function FirebaseBackend(clubId, cleClub) {
           sup.slice(Math.max(0, i - ent.length), Math.max(0, i - ent.length) + 400).forEach(id => b.delete(col.doc(id)));
           b.commit().catch(e => refus(e, op));
         }
-      } else if (op.t === 'meta') st.base.set(encFs(op.data), { merge: true }).catch(e => refus(e, op));
+      }
     } catch (e) { refus(e, op); }
   }
   const envoyer = op => { if (st.base) executer(op); else st.file.push(op); };
