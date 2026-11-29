@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#1B4332">
+<meta name="theme-color" content="#2b3440">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
@@ -4406,7 +4406,7 @@ function FirebaseBackend(clubId, cleClub) {
   const ns = 'c:' + clubId + ':';
   const mem = {}, subs = {};
   COLL.forEach(c => { const v = LS.get(ns + c, {}); mem[c] = isObj(v) ? v : {}; subs[c] = []; });
-  const st = { pret: false, etat: 'connexion', erreur: '', uid: null, base: null, file: [], ecoutes: {}, sig: {}, recus: new Set(), meta: LS.get(ns + 'meta', {}) || {}, refus: 0, metaUnsub: null };
+  const st = { journal: LS.get(ns + 'journal', []) || [], pret: false, etat: 'connexion', erreur: '', uid: null, base: null, file: [], ecoutes: {}, sig: {}, recus: new Set(), meta: LS.get(ns + 'meta', {}) || {}, refus: 0, metaUnsub: null };
   const sales = new Set(); let miroirT = null;
   const persist = c => { sales.add(c); clearTimeout(miroirT); miroirT = setTimeout(() => { sales.forEach(x => LS.set(ns + x, x === 'frais' ? sansPhotos(mem[x]) : mem[x])); sales.clear(); }, 300); };
   const emit = c => subs[c].forEach(fn => fn(mem[c]));
@@ -4417,8 +4417,10 @@ function FirebaseBackend(clubId, cleClub) {
   const refus = (e, op) => {
     console.warn('Écriture refusée', op.c, op.id || '', e && e.code, e && e.message);
     st.refus++;
-    if (e && e.code === 'permission-denied') toast('Enregistrement refusé par le serveur : tu n\'as pas le droit de faire ce changement (ou ton téléphone attend son approbation).', 6000);
-    else toast('Enregistrement impossible pour l\'instant : ' + (e && e.message ? e.message : 'erreur réseau') + '.', 5000);
+    st.journal.unshift({ t: now(), c: op.c || 'club', id: op.id || (op.t === 'lot' ? plur(Object.keys(op.map || {}).length, 'fiche') : ''), code: (e && e.code) || '', msg: propre((e && e.message) || '', 160) });
+    st.journal = st.journal.slice(0, 15); LS.set(ns + 'journal', st.journal);
+    if (e && e.code === 'permission-denied') toast(`Enregistrement refusé par le serveur (${op.c || 'club'}) : droit manquant. Détail dans Mon club, « État de la synchronisation ».`, 12000);
+    else toast(`Enregistrement impossible (${op.c || 'club'}) : ${(e && e.message) || 'erreur réseau'}`, 12000);
   };
   function executer(op) {
     const col = st.base.collection(op.c);
@@ -4517,6 +4519,11 @@ function FirebaseBackend(clubId, cleClub) {
   api.meta = () => st.meta || {};
   api.ecrireMeta = data => { st.meta = { ...(st.meta || {}), ...data }; envoyer({ t: 'meta', data }); };
   api.recalculer = recalculer;
+  api.journal = () => st.journal;
+  api.uid = () => st.uid;
+  api.attente = () => new Promise(ok => { if (!window.firebase || !st.base) { ok('inconnu'); return; } let fini = false; const tm = setTimeout(() => { if (!fini) { fini = true; ok('oui'); } }, 5000); (typeof window.firebase.firestore().waitForPendingWrites === 'function' ? window.firebase.firestore().waitForPendingWrites() : Promise.reject(new Error('indisponible'))).then(() => { if (!fini) { fini = true; clearTimeout(tm); ok('non'); } }).catch(() => { if (!fini) { fini = true; clearTimeout(tm); ok('inconnu'); } }); });
+  api.renvoyer = cols => { cols.forEach(c => { const m = mem[c]; if (m && Object.keys(m).length) envoyer({ t: 'lot', c, map: Object.fromEntries(Object.entries(m).map(([id, d]) => [id, { ...d, id }])) }); }); };
+  api.viderJournal = () => { st.journal = []; LS.set(ns + 'journal', []); };
   api.arreter = () => { COLL.forEach(arreter); if (st.metaUnsub) st.metaUnsub(); };
   return api;
 }
@@ -4563,10 +4570,26 @@ function lireLienClub() {
   r.actif = c.id; LS.set('clubs', r);
   try { history.replaceState(history.state, '', location.href.replace(/([#&])k=[0-9a-f]{32}&?/, '$1').replace(/[#&]$/, '')); } catch (e) { /* rien */ }
 }
-const carteLienClub = () => !syncActive() ? '' : card('Lien du club en ligne', `<p class="muted petit">À envoyer seulement aux membres du club (groupe WhatsApp du club, par exemple). Sans ce lien, personne ne trouve le club. Ne le publie jamais en public.</p>
-  <div class="rang">${btn('Copier le lien', 'copierLienClub', 'prim sm')}${btn('Partager', 'partagerLienClub', 'doux sm')}</div>
-  <p class="muted petit">État : ${esc(etatSync().txt)}</p>`);
+const carteLienClub = () => {
+  if (!syncActive()) return '';
+  const meta = S.store.meta(), j = S.store.journal(), u = S.ui;
+  return card('Lien du club en ligne', `<p class="muted petit">À envoyer seulement aux membres du club (groupe WhatsApp du club, par exemple). Sans ce lien, personne ne trouve le club. Ne le publie jamais en public.</p>
+  <div class="rang">${btn('Copier le lien', 'copierLienClub', 'prim sm')}${btn('Partager', 'partagerLienClub', 'doux sm')}</div>`)
+  + card('État de la synchronisation', `<dl class="kv"><dt>Connexion</dt><dd>${esc(etatSync().txt)}</dd><dt>Club installé en ligne</dt><dd>${meta.gestionnaire ? badge('oui', 'good') : badge('non', 'warn')}</dd><dt>Ce téléphone</dt><dd>…${esc((S.store.uid() || '?').slice(-6))}</dd><dt>Envois en attente</dt><dd>${esc(u.attente || '—')}</dd></dl>
+    ${j.length ? `<p class="petit"><b>Derniers refus du serveur</b></p><ul class="rapport">${j.map(x => `<li class="petit">${esc(fmtDT(x.t))} · ${esc(x.c)} ${esc(x.id)} · ${esc(x.code || '')} ${esc(x.msg)}</li>`).join('')}</ul>` : '<p class="muted petit">Aucun refus du serveur.</p>'}
+    <div class="rang">${btn('Vérifier les envois', 'syncVerifier', 'doux sm')}${(peut('reglages') || installation()) ? btn('Renvoyer les données du club en ligne', 'syncRenvoyer', 'doux sm', 'data-confirm="Confirmer : tout renvoyer"') : ''}${j.length ? btn('Effacer cette liste', 'syncVider', 'sm') : ''}</div>
+    <p class="muted petit">« Renvoyer » recopie en ligne ce que ce téléphone contient (liste, réglages, missions, matchs…), au cas où un envoi se serait perdu.</p>`);
+};
 Object.assign(A, {
+  syncVerifier: async () => { S.ui.attente = 'vérification…'; render(); const r = await S.store.attente(); S.ui.attente = r === 'non' ? 'non, tout est envoyé' : r === 'oui' ? 'oui : des changements ne sont pas encore partis' : 'inconnu'; render(); },
+  syncVider: () => { S.store.viderJournal(); render(); },
+  syncRenvoyer: async () => {
+    const pid = moiReel();
+    S.store.renvoyer(['personnes', 'droits', 'reglages', 'salles', 'creneaux', 'matchs', 'inscriptions', 'recompenses']);
+    if (pid) { S.store.titulaires.put(pid, { uid: S.cle, le: now() }); const a = appareilIci(); if (a) S.store.appareils.put(S.cle, a); }
+    if (pid && rolesDe(pid).includes('gestionnaire') && !S.store.meta().gestionnaire) S.store.ecrireMeta({ gestionnaire: S.cle, installeLe: now() });
+    toast('Données renvoyées. Touche « Vérifier les envois » dans quelques secondes.', 6000);
+  },
   copierLienClub: () => copier(lienClub()),
   partagerLienClub: () => partagerTexte(clubNom() || 'Club', `${clubNom() ? clubNom() + ' : ' : ''}organisation des samedis et frais. Ouvre ce lien et choisis ton nom : ${lienClub()}`)
 });
